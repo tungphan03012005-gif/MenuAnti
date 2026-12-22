@@ -18,7 +18,9 @@ local AntiAcidEnabled = false
 local AntiGravityEnabled = false
 local AntiSitEnabled = false
 local AntiDieEnabled = false
+local NoclipEnabled = false
 local antiSitConnection = nil
+local noclipConnection = nil
 local antiDieLoopRunning = true
 
 local TpMode = "Lobby" -- "Lobby" | "Random"
@@ -65,6 +67,26 @@ local function notify(title, text, duration)
 			Duration = duration or 2
 		})
 	end)
+end
+
+local function setNoclip(state)
+	NoclipEnabled = state
+	if noclipConnection then
+		noclipConnection:Disconnect()
+		noclipConnection = nil
+	end
+	if state then
+		noclipConnection = RunService.Stepped:Connect(function()
+			if not NoclipEnabled then return end
+			local char = LocalPlayer.Character
+			if not char then return end
+			for _, obj in ipairs(char:GetDescendants()) do
+				if obj:IsA("BasePart") and obj.CanCollide then
+					obj.CanCollide = false
+				end
+			end
+		end)
+	end
 end
 
 local function bindHealthWatch(char)
@@ -237,6 +259,8 @@ TagBtn.MouseButton1Click:Connect(function()
 end)
 
 KillGuiBtn.MouseButton1Click:Connect(function()
+	antiDieLoopRunning = false
+	setNoclip(false)
 	notify("CompactMenu", "Da tat GUI, van chay ngam.", 3)
 	ScreenGui:Destroy()
 end)
@@ -419,12 +443,17 @@ AntiDieToggle.MouseButton1Click:Connect(function()
 	}):Play()
 end)
 
+-- 5. Noclip
+CreateToggle("Noclip", 5, NoclipEnabled, function(state)
+	setNoclip(state)
+end)
+
 -- Công tắc chéo Lobby / Random
 local ModeFrame = Instance.new("Frame")
 ModeFrame.Size = UDim2.new(1, 0, 0, 44)
 ModeFrame.BackgroundColor3 = Color3.fromRGB(35, 35, 45)
 ModeFrame.BorderSizePixel = 0
-ModeFrame.LayoutOrder = 5
+ModeFrame.LayoutOrder = 6
 ModeFrame.Parent = ScrollBody
 pcall(function() Instance.new("UICorner", ModeFrame).CornerRadius = UDim.new(0, 8) end)
 
@@ -486,7 +515,7 @@ local Drawer = Instance.new("Frame")
 Drawer.Size = UDim2.new(1, 0, 0, 178)
 Drawer.BackgroundColor3 = Color3.fromRGB(30, 30, 38)
 Drawer.BorderSizePixel = 0
-Drawer.LayoutOrder = 6
+Drawer.LayoutOrder = 7
 Drawer.Visible = false
 Drawer.ClipsDescendants = true
 Drawer.Parent = ScrollBody
