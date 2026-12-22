@@ -1,105 +1,277 @@
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
-local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
-local LocalPlayer = Players.LocalPlayer
+local StarterGui = game:GetService("StarterGui")
+local CoreGui = game:GetService("CoreGui")
 
---// ===== CÀI ĐẶT =====
-getgenv().WalkSpeedValue = 40
-local FallDamageEnabled = false
-local WalkSpeedEnabled = false
-local InfJumpEnabled = false
+local LocalPlayer = Players.LocalPlayer
+if not LocalPlayer then
+	Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+	LocalPlayer = Players.LocalPlayer
+end
+
+print("[CompactMenu] 1. Bat dau khoi tao...")
+
+--// ===== TRANG THAI CHAY NGAM =====
 local AntiAcidEnabled = false
 local AntiGravityEnabled = false
 local AntiSitEnabled = false
+local AntiDieEnabled = false
 local antiSitConnection = nil
+local antiDieLoopRunning = true
 
---// ===== TẠO GUI =====
+local TpMode = "Lobby" -- "Lobby" | "Random"
+local LOBBY_POS = nil
+local savedTpSpots = {}
+local lastAntiDieTime = 0
+local ANTI_DIE_COOLDOWN = 2.5
+
+local function getCharParts()
+	local char = LocalPlayer.Character
+	if not char then return nil, nil, nil end
+	return char, char:FindFirstChild("HumanoidRootPart"), char:FindFirstChildOfClass("Humanoid")
+end
+
+local function tpToPosition(pos)
+	if not pos then return false end
+	local _, hrp, hum = getCharParts()
+	if not hrp or not hum or hum.Health <= 0 then return false end
+	return pcall(function()
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.AssemblyAngularVelocity = Vector3.zero
+		hrp.CFrame = CFrame.new(pos + Vector3.new(0, 2.5, 0))
+	end)
+end
+
+local function captureLobbyIfNeeded()
+	if LOBBY_POS then return end
+	local _, hrp = getCharParts()
+	if hrp then LOBBY_POS = hrp.Position end
+end
+
+local function getAntiDieTargetPos()
+	if TpMode == "Random" and savedTpSpots[1] and savedTpSpots[1].pos then
+		return savedTpSpots[1].pos
+	end
+	return LOBBY_POS
+end
+
+local function notify(title, text, duration)
+	pcall(function()
+		StarterGui:SetCore("SendNotification", {
+			Title = title,
+			Text = text,
+			Duration = duration or 2
+		})
+	end)
+end
+
+local function bindHealthWatch(char)
+	if not char then return end
+	task.spawn(function()
+		local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 8)
+		if not hum then return end
+		hum.HealthChanged:Connect(function(hp)
+			if not AntiDieEnabled then return end
+			if hp > 0 and hp < (hum.MaxHealth * 0.4) then
+				if (os.clock() - lastAntiDieTime) < ANTI_DIE_COOLDOWN then return end
+				lastAntiDieTime = os.clock()
+				tpToPosition(getAntiDieTargetPos())
+			end
+		end)
+	end)
+end
+
+LocalPlayer.CharacterAdded:Connect(function(char)
+	task.wait(0.4)
+	captureLobbyIfNeeded()
+	bindHealthWatch(char)
+end)
+
+task.spawn(function()
+	task.wait(0.4)
+	captureLobbyIfNeeded()
+	if LocalPlayer.Character then bindHealthWatch(LocalPlayer.Character) end
+end)
+
+task.spawn(function()
+	while antiDieLoopRunning do
+		if AntiDieEnabled then
+			local _, _, hum = getCharParts()
+			if hum and hum.Health > 0 and hum.Health < (hum.MaxHealth * 0.4) then
+				if (os.clock() - lastAntiDieTime) >= ANTI_DIE_COOLDOWN then
+					lastAntiDieTime = os.clock()
+					tpToPosition(getAntiDieTargetPos())
+				end
+			end
+		end
+		task.wait(0.2)
+	end
+end)
+
+--// ===== GAN GUI AN TOAN =====
+local GUI_NAME = "CompactMenu"
+
+local function clearOldGui(parent)
+	if not parent then return end
+	pcall(function()
+		local old = parent:FindFirstChild(GUI_NAME)
+		if old then old:Destroy() end
+	end)
+end
+
+local function attachScreenGui(gui)
+	gui.ResetOnSpawn = false
+	gui.IgnoreGuiInset = true
+	gui.DisplayOrder = 999999
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+	local targets = {}
+	if type(gethui) == "function" then
+		local ok, h = pcall(gethui)
+		if ok and h then table.insert(targets, h) end
+	end
+	table.insert(targets, CoreGui)
+
+	local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	if not pg then
+		pcall(function() pg = LocalPlayer:WaitForChild("PlayerGui", 4) end)
+	end
+	if pg then table.insert(targets, pg) end
+
+	for _, t in ipairs(targets) do
+		clearOldGui(t)
+	end
+
+	for _, t in ipairs(targets) do
+		local ok = pcall(function() gui.Parent = t end)
+		if ok and gui.Parent == t then
+			print("[CompactMenu] 2. Da gan GUI vao:", t:GetFullName())
+			return true
+		end
+	end
+	return false
+end
+
 local ScreenGui = Instance.new("ScreenGui")
-ScreenGui.Name = "MainMenu"
-ScreenGui.ResetOnSpawn = false
-ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-ScreenGui.Parent = game:GetService("CoreGui")
+ScreenGui.Name = GUI_NAME
+if not attachScreenGui(ScreenGui) then
+	warn("[CompactMenu] Khong gan duoc ScreenGui!")
+	return
+end
 
+-- Tag góc phải
+local TagBtn = Instance.new("TextButton")
+TagBtn.Name = "CornerTag"
+TagBtn.Size = UDim2.new(0, 76, 0, 34)
+TagBtn.Position = UDim2.new(1, -86, 0.35, 0)
+TagBtn.BackgroundColor3 = Color3.fromRGB(35, 35, 48)
+TagBtn.Text = "Menu >"
+TagBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+TagBtn.Font = Enum.Font.GothamBold
+TagBtn.TextSize = 13
+TagBtn.Visible = false
+TagBtn.Parent = ScreenGui
+pcall(function() Instance.new("UICorner", TagBtn).CornerRadius = UDim.new(0, 8) end)
+
+-- Khung menu cố định
+local MENU_HEIGHT = 336
 local Main = Instance.new("Frame")
 Main.Name = "Main"
-Main.Size = UDim2.new(0, 320, 0, 440)
-Main.Position = UDim2.new(0.5, -160, 0.5, -220)
+Main.Size = UDim2.new(0, 304, 0, MENU_HEIGHT)
+Main.Position = UDim2.new(1, -316, 0.5, -math.floor(MENU_HEIGHT / 2))
 Main.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
 Main.BorderSizePixel = 0
-Main.Active = true
-Main.Draggable = true
+Main.ClipsDescendants = true
 Main.Parent = ScreenGui
+pcall(function() Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 12) end)
 
-local UICorner = Instance.new("UICorner")
-UICorner.CornerRadius = UDim.new(0, 12)
-UICorner.Parent = Main
-
-local UIStroke = Instance.new("UIStroke")
-UIStroke.Color = Color3.fromRGB(80, 80, 100)
-UIStroke.Thickness = 1.5
-UIStroke.Parent = Main
-
--- Title
-local Title = Instance.new("TextLabel")
+local Title = Instance.new("Frame")
 Title.Size = UDim2.new(1, 0, 0, 40)
 Title.BackgroundColor3 = Color3.fromRGB(35, 35, 45)
-Title.Text = "  MENU TỔNG HỢP"
-Title.TextColor3 = Color3.fromRGB(255, 255, 255)
-Title.Font = Enum.Font.GothamBold
-Title.TextSize = 16
-Title.TextXAlignment = Enum.TextXAlignment.Left
+Title.BorderSizePixel = 0
 Title.Parent = Main
 
-local TitleCorner = Instance.new("UICorner")
-TitleCorner.CornerRadius = UDim.new(0, 12)
-TitleCorner.Parent = Title
+local TitleText = Instance.new("TextLabel")
+TitleText.Size = UDim2.new(1, -112, 1, 0)
+TitleText.Position = UDim2.new(0, 12, 0, 0)
+TitleText.BackgroundTransparency = 1
+TitleText.Text = "MENU GỌN"
+TitleText.TextColor3 = Color3.fromRGB(255, 255, 255)
+TitleText.Font = Enum.Font.GothamBold
+TitleText.TextSize = 15
+TitleText.TextXAlignment = Enum.TextXAlignment.Left
+TitleText.Parent = Title
 
-local CloseBtn = Instance.new("TextButton")
-CloseBtn.Size = UDim2.new(0, 30, 0, 30)
-CloseBtn.Position = UDim2.new(1, -35, 0, 5)
-CloseBtn.BackgroundColor3 = Color3.fromRGB(200, 60, 60)
-CloseBtn.Text = "X"
-CloseBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-CloseBtn.Font = Enum.Font.GothamBold
-CloseBtn.TextSize = 14
-CloseBtn.Parent = Title
+local KillGuiBtn = Instance.new("TextButton")
+KillGuiBtn.Size = UDim2.new(0, 68, 0, 28)
+KillGuiBtn.Position = UDim2.new(1, -106, 0.5, -14)
+KillGuiBtn.BackgroundColor3 = Color3.fromRGB(95, 70, 130)
+KillGuiBtn.Text = "Tắt GUI"
+KillGuiBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+KillGuiBtn.Font = Enum.Font.GothamBold
+KillGuiBtn.TextSize = 11
+KillGuiBtn.Parent = Title
+pcall(function() Instance.new("UICorner", KillGuiBtn).CornerRadius = UDim.new(0, 6) end)
 
-local CloseCorner = Instance.new("UICorner")
-CloseCorner.CornerRadius = UDim.new(0, 6)
-CloseCorner.Parent = CloseBtn
+local TagCloseBtn = Instance.new("TextButton")
+TagCloseBtn.Size = UDim2.new(0, 30, 0, 28)
+TagCloseBtn.Position = UDim2.new(1, -34, 0.5, -14)
+TagCloseBtn.BackgroundColor3 = Color3.fromRGB(200, 60, 60)
+TagCloseBtn.Text = "X"
+TagCloseBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+TagCloseBtn.Font = Enum.Font.GothamBold
+TagCloseBtn.TextSize = 13
+TagCloseBtn.Parent = Title
+pcall(function() Instance.new("UICorner", TagCloseBtn).CornerRadius = UDim.new(0, 6) end)
 
-CloseBtn.MouseButton1Click:Connect(function()
+TagCloseBtn.MouseButton1Click:Connect(function()
+	Main.Visible = false
+	TagBtn.Visible = true
+end)
+
+TagBtn.MouseButton1Click:Connect(function()
+	TagBtn.Visible = false
+	Main.Visible = true
+end)
+
+KillGuiBtn.MouseButton1Click:Connect(function()
+	notify("CompactMenu", "Da tat GUI, van chay ngam.", 3)
 	ScreenGui:Destroy()
 end)
 
--- Container
-local Container = Instance.new("ScrollingFrame")
-Container.Size = UDim2.new(1, -20, 1, -55)
-Container.Position = UDim2.new(0, 10, 0, 45)
-Container.BackgroundTransparency = 1
-Container.ScrollBarThickness = 4
-Container.CanvasSize = UDim2.new(0, 0, 0, 750) -- Tăng CanvasSize để chứa đầy đủ tất cả các nút
-Container.Parent = Main
+local ScrollBody = Instance.new("ScrollingFrame")
+ScrollBody.Size = UDim2.new(1, -16, 1, -48)
+ScrollBody.Position = UDim2.new(0, 8, 0, 44)
+ScrollBody.BackgroundTransparency = 1
+ScrollBody.BorderSizePixel = 0
+ScrollBody.ScrollBarThickness = 5
+ScrollBody.CanvasSize = UDim2.new(0, 0, 0, 0)
+ScrollBody.ScrollingDirection = Enum.ScrollingDirection.Y
+ScrollBody.Parent = Main
 
 local ListLayout = Instance.new("UIListLayout")
 ListLayout.Padding = UDim.new(0, 8)
-ListLayout.Parent = Container
+ListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+ListLayout.Parent = ScrollBody
 
---// ===== HÀM TẠO NÚT =====
-local function CreateToggle(name, callback)
+local function syncBodyCanvas()
+	ScrollBody.CanvasSize = UDim2.new(0, 0, 0, ListLayout.AbsoluteContentSize.Y + 16)
+end
+ListLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncBodyCanvas)
+
+local function CreateToggle(name, order, initialState, callback)
 	local Frame = Instance.new("Frame")
 	Frame.Size = UDim2.new(1, 0, 0, 40)
 	Frame.BackgroundColor3 = Color3.fromRGB(35, 35, 45)
-	Frame.Parent = Container
-
-	local Corner = Instance.new("UICorner")
-	Corner.CornerRadius = UDim.new(0, 8)
-	Corner.Parent = Frame
+	Frame.BorderSizePixel = 0
+	Frame.LayoutOrder = order
+	Frame.Parent = ScrollBody
+	pcall(function() Instance.new("UICorner", Frame).CornerRadius = UDim.new(0, 8) end)
 
 	local Label = Instance.new("TextLabel")
-	Label.Size = UDim2.new(1, -60, 1, 0)
+	Label.Size = UDim2.new(1, -66, 1, 0)
 	Label.Position = UDim2.new(0, 12, 0, 0)
 	Label.BackgroundTransparency = 1
 	Label.Text = name
@@ -112,212 +284,305 @@ local function CreateToggle(name, callback)
 	local Toggle = Instance.new("TextButton")
 	Toggle.Size = UDim2.new(0, 45, 0, 24)
 	Toggle.Position = UDim2.new(1, -55, 0.5, -12)
-	Toggle.BackgroundColor3 = Color3.fromRGB(60, 60, 70)
+	Toggle.BackgroundColor3 = initialState and Color3.fromRGB(80, 180, 100) or Color3.fromRGB(60, 60, 70)
 	Toggle.Text = ""
 	Toggle.Parent = Frame
-
-	local ToggleCorner = Instance.new("UICorner")
-	ToggleCorner.CornerRadius = UDim.new(1, 0)
-	ToggleCorner.Parent = Toggle
+	pcall(function() Instance.new("UICorner", Toggle).CornerRadius = UDim.new(1, 0) end)
 
 	local Circle = Instance.new("Frame")
 	Circle.Size = UDim2.new(0, 18, 0, 18)
-	Circle.Position = UDim2.new(0, 3, 0.5, -9)
+	Circle.Position = initialState and UDim2.new(1, -21, 0.5, -9) or UDim2.new(0, 3, 0.5, -9)
 	Circle.BackgroundColor3 = Color3.fromRGB(200, 200, 200)
 	Circle.Parent = Toggle
+	pcall(function() Instance.new("UICorner", Circle).CornerRadius = UDim.new(1, 0) end)
 
-	local CircleCorner = Instance.new("UICorner")
-	CircleCorner.CornerRadius = UDim.new(1, 0)
-	CircleCorner.Parent = Circle
-
-	local enabled = false
-
+	local enabled = initialState
 	Toggle.MouseButton1Click:Connect(function()
 		enabled = not enabled
-		if enabled then
-			TweenService:Create(Toggle, TweenInfo.new(0.2), {BackgroundColor3 = Color3.fromRGB(80, 180, 100)}):Play()
-			TweenService:Create(Circle, TweenInfo.new(0.2), {Position = UDim2.new(1, -21, 0.5, -9)}):Play()
-		else
-			TweenService:Create(Toggle, TweenInfo.new(0.2), {BackgroundColor3 = Color3.fromRGB(60, 60, 70)}):Play()
-			TweenService:Create(Circle, TweenInfo.new(0.2), {Position = UDim2.new(0, 3, 0.5, -9)}):Play()
-		end
+		TweenService:Create(Toggle, TweenInfo.new(0.2), {
+			BackgroundColor3 = enabled and Color3.fromRGB(80, 180, 100) or Color3.fromRGB(60, 60, 70)
+		}):Play()
+		TweenService:Create(Circle, TweenInfo.new(0.2), {
+			Position = enabled and UDim2.new(1, -21, 0.5, -9) or UDim2.new(0, 3, 0.5, -9)
+		}):Play()
 		callback(enabled)
 	end)
-
-	return Frame
 end
 
-local function CreateButton(name, callback)
-	local Btn = Instance.new("TextButton")
-	Btn.Size = UDim2.new(1, 0, 0, 40)
-	Btn.BackgroundColor3 = Color3.fromRGB(45, 45, 60)
-	Btn.Text = name
-	Btn.TextColor3 = Color3.fromRGB(255, 255, 255)
-	Btn.Font = Enum.Font.GothamSemibold
-	Btn.TextSize = 14
-	Btn.Parent = Container
-
-	local Corner = Instance.new("UICorner")
-	Corner.CornerRadius = UDim.new(0, 8)
-	Corner.Parent = Btn
-
-	Btn.MouseButton1Click:Connect(callback)
-	return Btn
-end
-
---// ===== CHỨC NĂNG =====
-
--- 1. Fall Damage
-CreateToggle("Tắt Fall Damage", function(state)
-	FallDamageEnabled = state
-	if state then
-		local success, err = pcall(function()
-			local RemoteConfigClient = require(game:GetService("ReplicatedStorage").ClientSystems.RemoteConfigClient.RemoteConfigClient)
-			local config = RemoteConfigClient.Get(true)
-			if config and config.Shared and config.Shared.DamageConfig then
-				config.Shared.DamageConfig.FallDamageMinDistance = math.huge
-				config.Shared.DamageConfig.FallDamageMinSpeed = math.huge
-				config.Shared.DamageConfig.FallDamageMaxSpeed = math.huge
-				config.Shared.DamageConfig.FallDamageRagdollThreshold = math.huge
-			end
-		end)
-		if not success then
-			warn("Fall Damage error:", err)
-		end
-	end
-end)
-
--- 2. WalkSpeed
-CreateToggle("WalkSpeed (40)", function(state)
-	WalkSpeedEnabled = state
-	local char = LocalPlayer.Character
-	if char and char:FindFirstChild("Humanoid") then
-		if state then
-			char.Humanoid.WalkSpeed = getgenv().WalkSpeedValue
-			char.Humanoid:GetPropertyChangedSignal("WalkSpeed"):Connect(function()
-				if WalkSpeedEnabled then
-					char.Humanoid.WalkSpeed = getgenv().WalkSpeedValue
-				end
-			end)
-		else
-			char.Humanoid.WalkSpeed = 16
-		end
-	end
-end)
-
--- 3. Vô hạn nhảy (Inf Jump)
-CreateToggle("Vô hạn nhảy (Inf Jump)", function(state)
-	InfJumpEnabled = state
-	UserInputService.JumpRequest:Connect(function()
-		if InfJumpEnabled then
-			local char = LocalPlayer.Character
-			if char and char:FindFirstChildOfClass("Humanoid") then
-				char:FindFirstChildOfClass("Humanoid"):ChangeState(Enum.HumanoidStateType.Jumping)
-			end
-		end
-	end)
-end)
-
--- 4. Anti Acid (On/Off)
-CreateToggle("Anti Acid", function(state)
+-- 1. Anti Acid
+CreateToggle("Anti Acid", 1, AntiAcidEnabled, function(state)
 	AntiAcidEnabled = state
 	if state then
-		local success, err = pcall(function()
+		pcall(function()
 			loadstring(game:HttpGet("https://raw.githubusercontent.com/tungphan03012005-gif/Anti-Acid/refs/heads/main/AntiAcid"))()
 		end)
-		if not success then
-			warn("Anti Acid error:", err)
-		end
 	end
 end)
 
--- 5. Anti Gravity (On/Off)
-CreateToggle("Anti Gravity", function(state)
-	AntiGravityEnabled = state
-	if state then
-		local success, err = pcall(function()
-			loadstring(game:HttpGet("https://raw.githubusercontent.com/tungphan03012005-gif/Anti-Gravity/refs/heads/main/Anti%20Gravity"))()
-		end)
-		if not success then
-			warn("Anti Gravity error:", err)
-		end
-	end
-end)
-
--- 6. Anti Sit (Smart Anti-Sit với On/Off)
+-- 2. Anti Sit
 local function isNearRealSeat(hrp)
 	for _, obj in ipairs(Workspace:GetDescendants()) do
 		if obj:IsA("Seat") or obj:IsA("VehicleSeat") then
-			if (obj.Position - hrp.Position).Magnitude <= 4.5 then
-				return true
-			end
+			if (obj.Position - hrp.Position).Magnitude <= 4.5 then return true end
 		end
 	end
 	return false
 end
 
-CreateToggle("Anti Sit", function(state)
+CreateToggle("Anti Sit", 2, AntiSitEnabled, function(state)
 	AntiSitEnabled = state
 	if state then
-		game:GetService("StarterGui"):SetCore("SendNotification", {
-			Title = "Smart Anti-Sit",
-			Text = "Đã bật: Chống ngồi bệt khi không có ghế!",
-			Duration = 3
-		})
-		
-		if antiSitConnection then
-			antiSitConnection:Disconnect()
-		end
-
+		if antiSitConnection then antiSitConnection:Disconnect() end
 		antiSitConnection = RunService.RenderStepped:Connect(function()
 			if not AntiSitEnabled then return end
-			local character = LocalPlayer.Character
-			if not character then return end
-			
-			local hrp = character:FindFirstChild("HumanoidRootPart")
-			local humanoid = character:FindFirstChildOfClass("Humanoid")
-			
-			if hrp and humanoid and humanoid.Health > 0 then
-				if humanoid.Sit or humanoid:GetState() == Enum.HumanoidStateType.Sitting then
+			local char, hrp, hum = getCharParts()
+			if char and hrp and hum and hum.Health > 0 then
+				if hum.Sit or hum:GetState() == Enum.HumanoidStateType.Sitting then
 					if not isNearRealSeat(hrp) then
-						humanoid.Sit = false
-						humanoid:ChangeState(Enum.HumanoidStateType.Running)
+						hum.Sit = false
+						hum:ChangeState(Enum.HumanoidStateType.Running)
 						hrp.CFrame = hrp.CFrame + Vector3.new(0, 1, 0)
 					end
 				end
 			end
 		end)
-	else
-		if antiSitConnection then
-			antiSitConnection:Disconnect()
-			antiSitConnection = nil
-		end
-		game:GetService("StarterGui"):SetCore("SendNotification", {
-			Title = "Smart Anti-Sit",
-			Text = "Đã tắt chức năng Anti-Sit.",
-			Duration = 2
-		})
+	elseif antiSitConnection then
+		antiSitConnection:Disconnect()
+		antiSitConnection = nil
 	end
 end)
 
--- 7. Airwalk
-CreateButton("Airwalk", function()
-	loadstring(game:HttpGet("https://rawscripts.net/raw/Universal-Script-Airwalk-43305"))()
+-- 3. Anti Gravity
+CreateToggle("Anti Gravity", 3, AntiGravityEnabled, function(state)
+	AntiGravityEnabled = state
+	if state then
+		pcall(function()
+			loadstring(game:HttpGet("https://raw.githubusercontent.com/tungphan03012005-gif/Anti-Gravity/refs/heads/main/Anti%20Gravity"))()
+		end)
+	end
 end)
 
--- 8. Fly
-CreateButton("Fly (Arceus X)", function()
-	loadstring("\108\111\97\100\115\116\114\105\110\103\40\103\97\109\101\58\72\116\116\112\71\101\116\40\40\39\104\116\116\112\115\58\47\47\103\105\115\116\46\103\105\116\104\117\98\117\115\101\114\99\111\110\116\101\110\116\46\99\111\109\47\109\101\111\122\111\110\101\89\84\47\98\102\48\51\55\100\102\102\57\102\48\97\55\48\48\49\55\51\48\52\100\100\100\54\55\102\100\99\100\51\55\48\47\114\97\119\47\101\49\52\101\55\52\102\52\50\53\98\48\54\48\100\102\53\50\51\51\52\51\99\102\51\48\98\55\56\55\48\55\52\101\98\51\99\53\100\50\47\97\114\11c\110\37\50\53\50\48\120\37\50\53\50\48\102\108\121\37\50\53\50\48\50\37\50\53\50\48\111\98\102\108\117\99\97\116\111\114\39\41\44\116\114\117\101\41\41\40\41\10\10")()
+-- 4. Anti Die + >
+local AntiDieRow = Instance.new("Frame")
+AntiDieRow.Size = UDim2.new(1, 0, 0, 40)
+AntiDieRow.BackgroundColor3 = Color3.fromRGB(35, 35, 45)
+AntiDieRow.BorderSizePixel = 0
+AntiDieRow.LayoutOrder = 4
+AntiDieRow.Parent = ScrollBody
+pcall(function() Instance.new("UICorner", AntiDieRow).CornerRadius = UDim.new(0, 8) end)
+
+local AntiDieLabel = Instance.new("TextLabel")
+AntiDieLabel.Size = UDim2.new(1, -104, 1, 0)
+AntiDieLabel.Position = UDim2.new(0, 12, 0, 0)
+AntiDieLabel.BackgroundTransparency = 1
+AntiDieLabel.Text = "Anti Die (<40% HP)"
+AntiDieLabel.TextColor3 = Color3.fromRGB(230, 230, 230)
+AntiDieLabel.Font = Enum.Font.Gotham
+AntiDieLabel.TextSize = 14
+AntiDieLabel.TextXAlignment = Enum.TextXAlignment.Left
+AntiDieLabel.Parent = AntiDieRow
+
+local ExpandBtn = Instance.new("TextButton")
+ExpandBtn.Size = UDim2.new(0, 30, 0, 24)
+ExpandBtn.Position = UDim2.new(1, -92, 0.5, -12)
+ExpandBtn.BackgroundColor3 = Color3.fromRGB(58, 58, 76)
+ExpandBtn.Text = ">"
+ExpandBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+ExpandBtn.Font = Enum.Font.GothamBold
+ExpandBtn.TextSize = 14
+ExpandBtn.Parent = AntiDieRow
+pcall(function() Instance.new("UICorner", ExpandBtn).CornerRadius = UDim.new(0, 6) end)
+
+local AntiDieToggle = Instance.new("TextButton")
+AntiDieToggle.Size = UDim2.new(0, 45, 0, 24)
+AntiDieToggle.Position = UDim2.new(1, -55, 0.5, -12)
+AntiDieToggle.BackgroundColor3 = Color3.fromRGB(60, 60, 70)
+AntiDieToggle.Text = ""
+AntiDieToggle.Parent = AntiDieRow
+pcall(function() Instance.new("UICorner", AntiDieToggle).CornerRadius = UDim.new(1, 0) end)
+
+local AntiDieCircle = Instance.new("Frame")
+AntiDieCircle.Size = UDim2.new(0, 18, 0, 18)
+AntiDieCircle.Position = UDim2.new(0, 3, 0.5, -9)
+AntiDieCircle.BackgroundColor3 = Color3.fromRGB(200, 200, 200)
+AntiDieCircle.Parent = AntiDieToggle
+pcall(function() Instance.new("UICorner", AntiDieCircle).CornerRadius = UDim.new(1, 0) end)
+
+AntiDieToggle.MouseButton1Click:Connect(function()
+	AntiDieEnabled = not AntiDieEnabled
+	captureLobbyIfNeeded()
+	TweenService:Create(AntiDieToggle, TweenInfo.new(0.2), {
+		BackgroundColor3 = AntiDieEnabled and Color3.fromRGB(80, 180, 100) or Color3.fromRGB(60, 60, 70)
+	}):Play()
+	TweenService:Create(AntiDieCircle, TweenInfo.new(0.2), {
+		Position = AntiDieEnabled and UDim2.new(1, -21, 0.5, -9) or UDim2.new(0, 3, 0.5, -9)
+	}):Play()
 end)
 
--- 9. Fake Lag
-CreateButton("Fake Lag", function()
-	loadstring(game:HttpGet("https://scriptblox.com/raw/Universal-Script-Fake-Lag-(Universal)-227085"))()
+-- Công tắc chéo Lobby / Random
+local ModeFrame = Instance.new("Frame")
+ModeFrame.Size = UDim2.new(1, 0, 0, 44)
+ModeFrame.BackgroundColor3 = Color3.fromRGB(35, 35, 45)
+ModeFrame.BorderSizePixel = 0
+ModeFrame.LayoutOrder = 5
+ModeFrame.Parent = ScrollBody
+pcall(function() Instance.new("UICorner", ModeFrame).CornerRadius = UDim.new(0, 8) end)
+
+local SwitchBg = Instance.new("TextButton")
+SwitchBg.Size = UDim2.new(0, 142, 0, 28)
+SwitchBg.Position = UDim2.new(1, -152, 0.5, -14)
+SwitchBg.BackgroundColor3 = Color3.fromRGB(55, 55, 72)
+SwitchBg.Text = ""
+SwitchBg.AutoButtonColor = false
+SwitchBg.Parent = ModeFrame
+pcall(function() Instance.new("UICorner", SwitchBg).CornerRadius = UDim.new(1, 0) end)
+
+local LobbyLbl = Instance.new("TextLabel")
+LobbyLbl.Size = UDim2.new(0.5, 0, 1, 0)
+LobbyLbl.BackgroundTransparency = 1
+LobbyLbl.Text = "Lobby"
+LobbyLbl.Font = Enum.Font.GothamBold
+LobbyLbl.TextSize = 12
+LobbyLbl.ZIndex = 3
+LobbyLbl.Parent = SwitchBg
+
+local RandomLbl = Instance.new("TextLabel")
+RandomLbl.Size = UDim2.new(0.5, 0, 1, 0)
+RandomLbl.Position = UDim2.new(0.5, 0, 0, 0)
+RandomLbl.BackgroundTransparency = 1
+RandomLbl.Text = "Random"
+RandomLbl.Font = Enum.Font.GothamBold
+RandomLbl.TextSize = 12
+RandomLbl.ZIndex = 3
+RandomLbl.Parent = SwitchBg
+
+local Thumb = Instance.new("Frame")
+Thumb.Size = UDim2.new(0.5, -2, 1, -4)
+Thumb.Position = UDim2.new(0, 2, 0, 2)
+Thumb.BackgroundColor3 = Color3.fromRGB(80, 180, 100)
+Thumb.ZIndex = 2
+Thumb.Parent = SwitchBg
+pcall(function() Instance.new("UICorner", Thumb).CornerRadius = UDim.new(1, 0) end)
+
+local function refreshModeVisual()
+	local isRandom = (TpMode == "Random")
+	TweenService:Create(Thumb, TweenInfo.new(0.18), {
+		Position = isRandom and UDim2.new(0.5, 0, 0, 2) or UDim2.new(0, 2, 0, 2),
+		BackgroundColor3 = isRandom and Color3.fromRGB(220, 130, 55) or Color3.fromRGB(80, 180, 100)
+	}):Play()
+	LobbyLbl.TextColor3 = isRandom and Color3.fromRGB(165, 165, 180) or Color3.fromRGB(255, 255, 255)
+	RandomLbl.TextColor3 = isRandom and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(165, 165, 180)
+end
+refreshModeVisual()
+
+SwitchBg.MouseButton1Click:Connect(function()
+	TpMode = (TpMode == "Lobby") and "Random" or "Lobby"
+	refreshModeVisual()
+	notify("TP Mode", "Che do: " .. TpMode, 2)
 end)
 
--- 10. Teleport Gui
-CreateButton("Teleport Gui", function()
-	loadstring(game:HttpGet("https://raw.githubusercontent.com/GhostPlayer352/Test4/refs/heads/main/Teleport%20Gui"))()
+-- Drawer Set TP phía dưới
+local Drawer = Instance.new("Frame")
+Drawer.Size = UDim2.new(1, 0, 0, 178)
+Drawer.BackgroundColor3 = Color3.fromRGB(30, 30, 38)
+Drawer.BorderSizePixel = 0
+Drawer.LayoutOrder = 6
+Drawer.Visible = false
+Drawer.ClipsDescendants = true
+Drawer.Parent = ScrollBody
+pcall(function() Instance.new("UICorner", Drawer).CornerRadius = UDim.new(0, 8) end)
+
+local nameInput = Instance.new("TextBox")
+nameInput.Size = UDim2.new(1, -108, 0, 30)
+nameInput.Position = UDim2.new(0, 8, 0, 8)
+nameInput.BackgroundColor3 = Color3.fromRGB(46, 46, 58)
+nameInput.PlaceholderText = "Ten diem TP"
+nameInput.Text = ""
+nameInput.TextColor3 = Color3.fromRGB(255, 255, 255)
+nameInput.Font = Enum.Font.Gotham
+nameInput.TextSize = 12
+nameInput.ClearTextOnFocus = false
+nameInput.Parent = Drawer
+
+local addSpotBtn = Instance.new("TextButton")
+addSpotBtn.Size = UDim2.new(0, 92, 0, 30)
+addSpotBtn.Position = UDim2.new(1, -100, 0, 8)
+addSpotBtn.BackgroundColor3 = Color3.fromRGB(65, 155, 105)
+addSpotBtn.Text = "+ Set TP"
+addSpotBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+addSpotBtn.Font = Enum.Font.GothamBold
+addSpotBtn.TextSize = 12
+addSpotBtn.Parent = Drawer
+
+local spotList = Instance.new("ScrollingFrame")
+spotList.Size = UDim2.new(1, -16, 1, -48)
+spotList.Position = UDim2.new(0, 8, 0, 44)
+spotList.BackgroundTransparency = 1
+spotList.BorderSizePixel = 0
+spotList.ScrollBarThickness = 3
+spotList.CanvasSize = UDim2.new(0, 0, 0, 0)
+spotList.Parent = Drawer
+
+local spotLayout = Instance.new("UIListLayout")
+spotLayout.Padding = UDim.new(0, 5)
+spotLayout.Parent = spotList
+
+local function rebuildSpotList()
+	for _, c in ipairs(spotList:GetChildren()) do
+		if c:IsA("Frame") then c:Destroy() end
+	end
+	for i, spot in ipairs(savedTpSpots) do
+		local row = Instance.new("Frame")
+		row.Size = UDim2.new(1, -4, 0, 28)
+		row.BackgroundColor3 = (i == 1) and Color3.fromRGB(58, 48, 72) or Color3.fromRGB(44, 44, 56)
+		row.BorderSizePixel = 0
+		row.Parent = spotList
+
+		local tpBtn = Instance.new("TextButton")
+		tpBtn.Size = UDim2.new(1, -34, 1, 0)
+		tpBtn.Position = UDim2.new(0, 6, 0, 0)
+		tpBtn.BackgroundTransparency = 1
+		tpBtn.Text = string.format("%s%d. %s", (i == 1 and "[Uu tien] " or ""), i, spot.name)
+		tpBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		tpBtn.Font = Enum.Font.Gotham
+		tpBtn.TextSize = 11
+		tpBtn.TextXAlignment = Enum.TextXAlignment.Left
+		tpBtn.Parent = row
+
+		local delBtn = Instance.new("TextButton")
+		delBtn.Size = UDim2.new(0, 24, 0, 22)
+		delBtn.Position = UDim2.new(1, -28, 0.5, -11)
+		delBtn.BackgroundColor3 = Color3.fromRGB(190, 60, 75)
+		delBtn.Text = "X"
+		delBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		delBtn.Font = Enum.Font.GothamBold
+		delBtn.TextSize = 11
+		delBtn.Parent = row
+
+		tpBtn.MouseButton1Click:Connect(function() tpToPosition(spot.pos) end)
+		delBtn.MouseButton1Click:Connect(function()
+			table.remove(savedTpSpots, i)
+			rebuildSpotList()
+		end)
+	end
+	spotList.CanvasSize = UDim2.new(0, 0, 0, spotLayout.AbsoluteContentSize.Y + 8)
+end
+
+addSpotBtn.MouseButton1Click:Connect(function()
+	local _, hrp = getCharParts()
+	if not hrp then return end
+	local raw = nameInput.Text:match("^%s*(.-)%s*$")
+	local label = (raw ~= "" and raw) or ("Diem " .. tostring(#savedTpSpots + 1))
+	table.insert(savedTpSpots, { name = label, pos = hrp.Position })
+	nameInput.Text = ""
+	rebuildSpotList()
 end)
 
-print("✅ Menu tổng hợp đã load thành công!")
+ExpandBtn.MouseButton1Click:Connect(function()
+	Drawer.Visible = not Drawer.Visible
+	ExpandBtn.Text = Drawer.Visible and "v" or ">"
+	syncBodyCanvas()
+end)
+
+syncBodyCanvas()
+print("[CompactMenu] 3. Hoan tat!")
